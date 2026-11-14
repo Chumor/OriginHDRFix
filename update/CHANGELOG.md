@@ -4,9 +4,9 @@
 ## What's Changed in 1.0.1
 
 
-* ci: automate module releases with git-cliff by @Chumor
-* fix: set the Ultra HDR flag required by OriginOS 5 by @Chumor
-* feat: collect supplemental HDR diagnostics from module action by @Chumor
+* ci: automate module releases with git-cliff
+* fix: set the Ultra HDR flag required by OriginOS 5
+* feat: collect supplemental HDR diagnostics from module action
 
 **Full Changelog**: [v1.0.0...v1.0.1](https://github.com/Chumor-dev/OriginHDRFix/compare/v1.0.0...v1.0.1)
 

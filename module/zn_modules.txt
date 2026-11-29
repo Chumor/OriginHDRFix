@@ -1,0 +1,1 @@
+path=/vendor/bin/hw/vendor.vivo.hardware.configstore@1.0-service lib/liboriginhdrfix.so

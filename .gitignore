@@ -1,1 +1,24 @@
+# CMake output
+/build/
+/cmake-build-*/
+/native/build/
+/native/cmake-build-*/
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+**/compile_commands.json
+/native/*.so
+*.o
+*.a
+
+# CI packages
+/dist/
 *.zip
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local files
+/.idea/
+.DS_Store

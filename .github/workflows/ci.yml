@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "module/**"
+      - "native/**"
       - "module.yaml"
       - "update/**"
       - "scripts/**"
@@ -14,10 +15,12 @@ on:
       - "README.md"
       - "LICENSE"
       - ".github/workflows/**"
+      - ".github/actions/**"
   pull_request:
     branches: [main]
     paths:
       - "module/**"
+      - "native/**"
       - "module.yaml"
       - "update/**"
       - "scripts/**"
@@ -26,6 +29,7 @@ on:
       - "README.md"
       - "LICENSE"
       - ".github/workflows/**"
+      - ".github/actions/**"
 
 permissions:
   contents: read
@@ -42,33 +46,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check release metadata
-        run: python3 scripts/validate_release_metadata.py
+      - name: Validate module
+        id: checks
+        uses: ./.github/actions/validate
 
-      - name: Check installer behavior
-        run: python3 scripts/test_customize.py
-
-      - name: Check release metadata automation
-        run: python3 scripts/test_release_metadata.py
-
-      - name: Lint GitHub Actions workflows
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
+      - name: Build native HDR module
+        id: native
+        uses: ./.github/actions/build-native
 
       - name: Prepare Canary module metadata
         id: canary
         run: |
           base_version="$(sed -n 's/^version=//p' module/module.prop)"
-          version_code="$(git rev-list --count HEAD)"
+          version_code="$SOURCE_VERSION_CODE"
+          short_sha="$SOURCE_SHORT_SHA"
           module_dir="${RUNNER_TEMP}/originhdrfix-canary"
           mkdir -p "$module_dir"
           cp -R module/. "$module_dir/"
-          version="${base_version} (${version_code}-canary)"
+          mkdir -p "$module_dir/lib"
+          cp "$NATIVE_LIBRARY" "$module_dir/lib/liboriginhdrfix.so"
+          version="${base_version} (${version_code}-${short_sha}-canary)"
           sed -i "s|^version=.*|version=${version}|; s|^versionCode=.*|versionCode=${version_code}|" "$module_dir/module.prop"
           {
             echo "module-dir=${module_dir}"
             echo "base-version=${base_version}"
-            echo "version-code=${version_code}"
           } >> "$GITHUB_OUTPUT"
+        env:
+          NATIVE_LIBRARY: ${{ steps.native.outputs.library-path }}
+          SOURCE_VERSION_CODE: ${{ steps.checks.outputs.version-code }}
+          SOURCE_SHORT_SHA: ${{ steps.checks.outputs.short-sha }}
 
       - name: Build and precheck Canary module ZIP
         id: package
@@ -83,9 +89,10 @@ jobs:
           SOURCE_ZIP: ${{ steps.package.outputs.zip-path }}
           BASE_VERSION: ${{ steps.canary.outputs.base-version }}
           VERSION_CODE: ${{ steps.package.outputs.version-code }}
+          SHORT_SHA: ${{ steps.checks.outputs.short-sha }}
         run: |
           module_name="$(sed -n 's/^name=//p' module/module.prop)"
-          asset_name="${module_name}-${BASE_VERSION}-${VERSION_CODE}-canary.zip"
+          asset_name="${module_name}-${BASE_VERSION}-${VERSION_CODE}-${SHORT_SHA}-canary.zip"
           mkdir -p dist
           cp "$SOURCE_ZIP" "dist/${asset_name}"
           echo "asset-name=${asset_name}" >> "$GITHUB_OUTPUT"

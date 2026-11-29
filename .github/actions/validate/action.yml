@@ -1,0 +1,46 @@
+name: Validate OriginHDRFix
+description: Check module metadata, installer behavior, HDR replacement, and workflows.
+outputs:
+  version-code:
+    description: Commit count used by packaged module versions.
+    value: ${{ steps.version.outputs.version-code }}
+  short-sha:
+    description: Short source commit identifier.
+    value: ${{ steps.version.outputs.short-sha }}
+runs:
+  using: composite
+  steps:
+    - name: Check release metadata
+      shell: bash
+      run: python3 scripts/validate_release_metadata.py
+
+    - name: Check installer behavior
+      shell: bash
+      run: python3 scripts/test_customize.py
+
+    - name: Check release metadata automation
+      shell: bash
+      run: python3 scripts/test_release_metadata.py
+
+    - name: Check HDR dictionary replacement
+      shell: bash
+      run: |
+        c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+          native/hdr_config.cpp native/tests/hdr_config_test.cpp \
+          -o "${RUNNER_TEMP}/hdr-config-test"
+        "${RUNNER_TEMP}/hdr-config-test"
+
+    - name: Lint GitHub Actions workflows
+      shell: bash
+      run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 .github/workflows/*.yml
+
+    - name: Read source version
+      id: version
+      shell: bash
+      run: |
+        version_code="$(git rev-list --count HEAD)"
+        short_sha="$(git rev-parse --short HEAD)"
+        {
+          echo "version-code=${version_code}"
+          echo "short-sha=${short_sha}"
+        } >> "$GITHUB_OUTPUT"

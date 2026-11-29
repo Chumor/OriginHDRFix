@@ -34,27 +34,39 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Name workflow remote
-        run: git remote rename origin dev
+      - name: Validate module
+        id: checks
+        uses: ./.github/actions/validate
 
       - name: Read release version
         id: release
+        env:
+          VERSION_CODE: ${{ steps.checks.outputs.version-code }}
         run: |
           release_tag="$(sed -n 's/^version=//p' module/module.prop)"
           echo "release-tag=${release_tag}" >> "$GITHUB_OUTPUT"
+          echo "version-code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
-      - name: Validate release source metadata
+      - name: Name release ZIP
         id: metadata
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release-tag }}
+          VERSION_CODE: ${{ steps.release.outputs.version-code }}
         run: |
-          python3 scripts/validate_release_metadata.py --tag "$RELEASE_TAG"
-          version_code="$(sed -n 's/^versionCode=//p' module/module.prop)"
           module_name="$(sed -n 's/^name=//p' module/module.prop)"
-          asset_name="${module_name}-${RELEASE_TAG}-${version_code}.zip"
+          asset_name="${module_name}-${RELEASE_TAG}-${VERSION_CODE}.zip"
           {
             echo "asset-name=${asset_name}"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Exclude the resumed tag from release note generation
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.release-tag }}
+        run: |
+          if git show-ref --verify --quiet "refs/tags/${RELEASE_TAG}"; then
+            test "$(git rev-parse "refs/tags/${RELEASE_TAG}")" = "$GITHUB_SHA"
+            git tag --delete "$RELEASE_TAG"
+          fi
 
       - name: Generate release notes
         uses: orhun/git-cliff-action@v4
@@ -69,21 +81,33 @@ jobs:
       - name: Prepare and validate release metadata
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release-tag }}
+          VERSION_CODE: ${{ steps.release.outputs.version-code }}
         run: |
-          python3 scripts/prepare_release_metadata.py "$NOTES_FILE"
-          python3 scripts/validate_release_metadata.py --tag "$RELEASE_TAG" --check-release
+          python3 scripts/prepare_release_metadata.py "$NOTES_FILE" --version-code "$VERSION_CODE"
+          python3 scripts/validate_release_metadata.py --tag "$RELEASE_TAG" --check-release --version-code "$VERSION_CODE"
 
-      - name: Check release metadata automation
-        run: python3 scripts/test_release_metadata.py
+      - name: Build native HDR module
+        id: native
+        uses: ./.github/actions/build-native
 
-      - name: Check installer behavior
-        run: python3 scripts/test_customize.py
+      - name: Prepare release module
+        id: staging
+        env:
+          NATIVE_LIBRARY: ${{ steps.native.outputs.library-path }}
+          VERSION_CODE: ${{ steps.release.outputs.version-code }}
+        run: |
+          module_dir="${RUNNER_TEMP}/originhdrfix-release"
+          mkdir -p "$module_dir/lib"
+          cp -R module/. "$module_dir/"
+          cp "$NATIVE_LIBRARY" "$module_dir/lib/liboriginhdrfix.so"
+          sed -i "s|^versionCode=.*|versionCode=${VERSION_CODE}|" "$module_dir/module.prop"
+          echo "module-dir=${module_dir}" >> "$GITHUB_OUTPUT"
 
       - name: Build and precheck release module ZIP
         id: package
         uses: KernelSU-Modules/tools/actions/module-release@e0ac1a6193e698beac3c2fc47dec88d180efca8a
         with:
-          module-dir: module
+          module-dir: ${{ steps.staging.outputs.module-dir }}
           tag: ${{ steps.release.outputs.release-tag }}
           dry-run: true
 
@@ -97,19 +121,25 @@ jobs:
           cp "$SOURCE_ZIP" "dist/${ASSET_NAME}"
           echo "zip-path=dist/${ASSET_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Create release tag and upload draft
+      - name: Upload release ZIP artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.artifact.outputs.zip-path }}
+          if-no-files-found: error
+          archive: false
+
+      - name: Create or resume the release draft
         id: draft
+        uses: actions/github-script@v9
         env:
           RELEASE_TAG: ${{ steps.release.outputs.release-tag }}
           ZIP_PATH: ${{ steps.artifact.outputs.zip-path }}
-        run: |
-          # Create a lightweight tag at the packaged source, never at the later sync commit.
-          gh api "repos/${GH_REPO}/git/refs" \
-            -f "ref=refs/tags/${RELEASE_TAG}" -f "sha=${GITHUB_SHA}"
-          gh release create "$RELEASE_TAG" "$ZIP_PATH" \
-            --draft --verify-tag --target "$GITHUB_SHA" \
-            --title "$RELEASE_TAG" --notes-file "$NOTES_FILE"
-          gh release view "$RELEASE_TAG" --json databaseId --jq '"release-id=\(.databaseId)"' >> "$GITHUB_OUTPUT"
+          ZIP_NAME: ${{ steps.metadata.outputs.asset-name }}
+          ZIP_SHA256: ${{ steps.package.outputs.sha256 }}
+        with:
+          script: |
+            const release = require('./scripts/release.js');
+            await release.prepareDraft({ github, context, core });
 
       - name: Verify draft and publish release
         uses: actions/github-script@v9
@@ -120,36 +150,8 @@ jobs:
           RELEASE_ID: ${{ steps.draft.outputs.release-id }}
         with:
           script: |
-            const fs = require('fs');
-            const { owner, repo } = context.repo;
-            const tag = process.env.RELEASE_TAG;
-            const { data: ref } = await github.rest.git.getRef({ owner, repo, ref: `tags/${tag}` });
-            if (ref.object.type !== 'commit' || ref.object.sha !== context.sha) {
-              throw new Error('Release tag does not point to the packaged source commit');
-            }
-            const release_id = Number(process.env.RELEASE_ID);
-            const { data: draft } = await github.rest.repos.getRelease({ owner, repo, release_id });
-            const assets = await github.paginate(github.rest.repos.listReleaseAssets, { owner, repo, release_id });
-            if (!draft.draft || draft.tag_name !== tag || draft.target_commitish !== context.sha) {
-              throw new Error('Expected a draft for the packaged source commit');
-            }
-            if (draft.body.trim() !== fs.readFileSync(process.env.NOTES_FILE, 'utf8').trim()) {
-              throw new Error('Draft release notes differ from the generated changelog');
-            }
-            if (assets.length !== 1 || assets[0].name !== process.env.ZIP_NAME || assets[0].state !== 'uploaded') {
-              throw new Error('Expected exactly one uploaded module ZIP with its original filename');
-            }
-            if (assets[0].digest !== `sha256:${process.env.ZIP_SHA256}`) {
-              throw new Error('Uploaded ZIP digest differs from the validated package');
-            }
-            await github.rest.repos.updateRelease({
-              owner, repo, release_id, draft: false,
-              make_latest: 'true',
-            });
-            const { data: published } = await github.rest.repos.getRelease({ owner, repo, release_id });
-            if (published.draft) {
-              throw new Error('Release was not published; refusing to sync metadata');
-            }
+            const release = require('./scripts/release.js');
+            await release.publishDraft({ github, context });
 
       - name: Commit release metadata to main
         env:
@@ -160,6 +162,6 @@ jobs:
           git add update/CHANGELOG.md update/update.json
           git commit -m "chore(release): sync version ${RELEASE_TAG} [skip ci]"
           gh auth setup-git
-          git fetch dev main
-          git rebase dev/main
-          git push dev HEAD:main
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main

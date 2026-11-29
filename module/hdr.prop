@@ -1,0 +1,3 @@
+ro.vendor.vivo.hardware.display.xdr:hdrui=true
+ro.vendor.vivo.hardware.display.xdr:ultrahdr=true
+ro.vendor.vivo.hardware.display.xdr:is_support_zygote=1

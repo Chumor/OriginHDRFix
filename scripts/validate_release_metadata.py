@@ -38,7 +38,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag")
     parser.add_argument("--check-release", action="store_true")
+    parser.add_argument("--version-code", type=int)
     args = parser.parse_args()
+    if args.check_release and args.version_code is None:
+        parser.error("--version-code is required with --check-release")
+    if args.version_code is not None and args.version_code < 1:
+        parser.error("--version-code must be a positive integer")
 
     module = read_module_prop()
     version = module.get("version", "")
@@ -102,8 +107,10 @@ def main() -> None:
         update_version_code = update.get("versionCode")
         if type(update_version_code) is not int or update_version_code < 1:
             fail("update/update.json versionCode must be a positive integer")
-        if update_version != version or update_version_code != int(raw_version_code):
-            fail("update/update.json version metadata does not match module/module.prop")
+        if update_version != version:
+            fail("update/update.json version does not match module/module.prop")
+        if update_version_code != args.version_code:
+            fail("update/update.json versionCode does not match --version-code")
 
         zip_url_prefix = (
             f"https://github.com/{REPOSITORY}/releases/download/"
@@ -111,7 +118,7 @@ def main() -> None:
         )
         zip_url = update.get("zipUrl", "")
         asset_name = unquote(zip_url.removeprefix(zip_url_prefix))
-        expected_asset_name = f"{module_name}-{base_version}-{raw_version_code}.zip"
+        expected_asset_name = f"{module_name}-{base_version}-{args.version_code}.zip"
         if not zip_url.startswith(zip_url_prefix) or asset_name != expected_asset_name:
             fail(f"update/update.json zipUrl must reference {zip_url_prefix}{expected_asset_name}")
 

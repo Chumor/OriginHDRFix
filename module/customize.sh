@@ -1,25 +1,16 @@
-ui_print "- Enabling vivo HDR UI in the shared feature configuration"
+#!/system/bin/sh
 
-mkdir -p "$MODPATH/system/vendor/etc"
-awk '
-  /^\[/ {
-    xdr = ($0 == "[vivo.hardware.display.xdr]")
-    found = found || xdr
-  }
-  xdr && /^[[:space:]]*hdrui[[:space:]]*=/ { next }
-  xdr && /^[[:space:]]*ultraHdr[[:space:]]*=/ { next }
-  xdr && /^[[:space:]]*is_support_zygote[[:space:]]*=/ { next }
-  { print }
-  xdr && /^\[/ {
-    print "hdrui=true"
-    print "ultraHdr=true"
-    print "is_support_zygote=1"
-  }
-  END { if (!found) exit 1 }
-' /vendor/etc/vivo_config.ini > "$MODPATH/system/vendor/etc/vivo_config.ini" \
-  || abort "! Required vivo HDR configuration or section was not found"
+[ "$ARCH" = "arm64" ] || abort "! Only arm64 devices are supported"
+[ "$API" -ge 35 ] || abort "! Android 15 or newer is required"
+command -v znctl >/dev/null 2>&1 || abort "! Zygisk Next is required"
+znctl status >/dev/null 2>&1 || abort "! Zygisk Next is not running"
+[ -x /vendor/bin/hw/vendor.vivo.hardware.configstore@1.0-service ] \
+  || abort "! The expected Vivo ConfigStore service was not found"
+[ -r /vendor/etc/vivo_config.ini ] || abort "! The Vivo configuration is not readable"
+grep -Eiq '^[[:space:]]*\[vivo\.hardware\.display\.xdr\][[:space:]]*([#;].*)?$' /vendor/etc/vivo_config.ini \
+  || abort "! The Vivo HDR configuration section was not found"
+[ -s "$MODPATH/lib/liboriginhdrfix.so" ] || abort "! The native HDR library is missing"
+[ -s "$MODPATH/hdr.prop" ] || abort "! The HDR property file is missing"
 
-set_perm_recursive "$MODPATH/system" 0 0 0755 0644 u:object_r:vendor_file:s0
-set_perm "$MODPATH/system/vendor/etc/vivo_config.ini" 0 0 0644 u:object_r:vendor_configs_file:s0
-
-ui_print "- Soft reboot once to mount the configuration and refresh ConfigStore"
+ui_print "- 安装后请重启设备；越狱模式请使用软重启"
+ui_print "- Reboot your device after installation; use a soft reboot in jailbreak mode."

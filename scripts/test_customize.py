@@ -193,6 +193,7 @@ printf '%s 0\n' "$((${seconds%%.*} + 1))" > "$PROC/uptime"
         for key, value in self.initial_properties.items():
             (self.properties / key).write_text(value + "\n", encoding="utf-8")
         (self.properties / "vendor.vivoconfigstore.ready").write_text("true\n", encoding="utf-8")
+        (self.properties / "init.svc.zygote").write_text("stopped\n", encoding="utf-8")
         self.adb = self.root / "adb"
         self.module = self.adb / "modules/originhdrfix"
         self.module.mkdir(parents=True)
@@ -207,6 +208,7 @@ printf '%s 0\n' "$((${seconds%%.*} + 1))" > "$PROC/uptime"
             PUBLISH_FILE=str(self.publisher), PROCESS_STATE="new", HOOK_STATE="ready", WRITE_FAIL="0",
             SERVICE_READY="true", SNAPSHOT_FAIL="0", PROCESS_LOST_AFTER_WRITE="0", FRAMEWORK_RUNNING="0",
             FRAMEWORK_ON="", FRAMEWORK_FILE=str(self.root / "framework-running"),
+            AUXILIARY_ZYGOTES="0", FRAMEWORK_STATE_FAIL="",
             MAPS_STATE="hooked", READY_RESET_FAIL="0", DELETE_FAIL="", DELETE_IGNORED="",
         )
         self.environment.update(changes)
@@ -215,8 +217,13 @@ printf '%s 0\n' "$((${seconds%%.*} + 1))" > "$PROC/uptime"
         executable(commands / "pidof", r"""
 case "$*" in
   *zygote*|*system_server*)
-    [ "$FRAMEWORK_RUNNING" = 1 ] || [ -f "$FRAMEWORK_FILE" ] || exit 1
-    printf '%s\n' 7000 ;;
+    if [ "$FRAMEWORK_RUNNING" = 1 ] || [ -f "$FRAMEWORK_FILE" ]; then
+      printf '%s\n' 7000
+    elif [ "$AUXILIARY_ZYGOTES" = 1 ] && [ "$*" != system_server ]; then
+      printf '%s\n' '1679 2225'
+    else
+      exit 1
+    fi ;;
   vendor.vivo.hardware.configstore@1.0-service)
     read -r pid < "$SERVICE_PID"
     printf '%s\n' "$pid" ;;
@@ -224,6 +231,11 @@ case "$*" in
 esac
 """)
         executable(commands / "getprop", r"""
+[ "$1" != "$FRAMEWORK_STATE_FAIL" ] || exit 1
+if [ "$1" = init.svc.zygote ] && [ -f "$FRAMEWORK_FILE" ]; then
+  printf '%s\n' running
+  exit 0
+fi
 if [ "$1" = init.svc.vivo-configstore-hal-1-0 ]; then
   printf '%s\n' running
   exit 0
@@ -370,6 +382,44 @@ fi
         self.assertEqual(requests, "")
         self.assertEqual(values, self.initial_properties)
         self.assertFalse(self.callback.exists())
+
+    def test_vivo_auxiliary_zygotes_do_not_block_framework_refresh(self) -> None:
+        for primary, secondary in (("stopped", ""), ("stopped", "stopped"), ("", "")):
+            with self.subTest(primary=primary, secondary=secondary):
+                self.prepare_boot(AUXILIARY_ZYGOTES="1")
+                for service, state in (("zygote", primary), ("zygote_secondary", secondary)):
+                    (self.properties / f"init.svc.{service}").write_text(state + "\n", encoding="utf-8")
+
+                completed, requests, values = self.refresh()
+
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(requests.count("ctl.restart vivo-configstore-hal-1-0\n"), 1)
+                self.assertEqual(values, self.enabled_properties)
+                self.assertTrue(self.callback.is_file())
+
+    def test_active_zygote_service_skips_refresh_without_changing_properties(self) -> None:
+        for service in ("zygote", "zygote_secondary"):
+            for state in ("running", "stopping", "restarting", "unknown"):
+                with self.subTest(service=service, state=state):
+                    self.prepare_boot()
+                    (self.properties / f"init.svc.{service}").write_text(state + "\n", encoding="utf-8")
+
+                    completed, requests, values = self.refresh()
+
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertEqual(requests, "")
+                    self.assertEqual(values, self.initial_properties)
+                    self.assertFalse(self.callback.exists())
+
+    def test_unreadable_zygote_state_skips_refresh_without_changing_properties(self) -> None:
+        for service in ("zygote", "zygote_secondary"):
+            with self.subTest(service=service):
+                completed, requests, values = self.boot(FRAMEWORK_STATE_FAIL=f"init.svc.{service}")
+
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual(requests, "")
+                self.assertEqual(values, self.initial_properties)
+                self.assertFalse(self.callback.exists())
 
     def test_framework_start_during_enable_aborts_and_restores_properties(self) -> None:
         for stage in ("before_restart", "restart", "waiting", "sync"):

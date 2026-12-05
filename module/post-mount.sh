@@ -24,8 +24,22 @@ if ! command -v resetprop >/dev/null 2>&1; then
 fi
 
 framework_stopped() {
-  if [ -n "$(pidof zygote64 zygote system_server)" ]; then
-    log -p e -t OriginHDRFix "event=restart_skipped reason=framework_running"
+  # Vivo's auxiliary zygotes share process names with the primary framework.
+  for framework_service in zygote zygote_secondary; do
+    framework_state=$(getprop "init.svc.$framework_service") || {
+      log -p e -t OriginHDRFix "event=restart_skipped reason=framework_state_unavailable service=$framework_service"
+      return 1
+    }
+    case "$framework_state" in
+      ''|stopped) ;;
+      *)
+        log -p e -t OriginHDRFix "event=restart_skipped reason=framework_running service=$framework_service state=$framework_state"
+        return 1 ;;
+    esac
+  done
+  system_server_pids=$(pidof system_server)
+  if [ -n "$system_server_pids" ]; then
+    log -p e -t OriginHDRFix "event=restart_skipped reason=framework_running system_server=$system_server_pids"
     return 1
   fi
 }
